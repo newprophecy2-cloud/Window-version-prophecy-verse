@@ -36,9 +36,11 @@ jobs:
           cache: gradle
 
       - name: Run full test suite (gate before packaging)
+        shell: bash
         run: ./gradlew test --no-daemon --stacktrace
 
       - name: Build Windows x64 MSI and EXE installers
+        shell: bash
         run: ./gradlew packageMsi packageExe --no-daemon --stacktrace
 
       - name: Verify installers, compute SHA-256 & generate release-metadata.json

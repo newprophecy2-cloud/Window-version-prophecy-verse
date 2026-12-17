@@ -42,13 +42,18 @@ jobs:
           if ($leaks) { throw "Potential hardcoded secret found in source!" }
 
       - name: Compile Kotlin main and test sources
+        shell: bash
         run: ./gradlew compileKotlin compileTestKotlin --no-daemon --stacktrace
 
       - name: Run unit & integration tests
+        shell: bash
         run: ./gradlew test --no-daemon --stacktrace
 
       - name: Dependency resolution & verification
-        run: ./gradlew dependencies --configuration runtimeClasspath --no-daemon > build/dependency-tree.txt
+        shell: bash
+        run: |
+          mkdir -p build
+          ./gradlew dependencies --configuration runtimeClasspath --no-daemon > build/dependency-tree.txt
 
       - name: Upload CI test reports & dependency logs
         if: always()
