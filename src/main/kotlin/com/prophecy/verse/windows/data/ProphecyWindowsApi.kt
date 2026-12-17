@@ -175,6 +175,18 @@ class ProphecyWindowsApi {
                         attestedExpiresAtMs = now + expSec * 1000L,
                     )
                 )
+                runCatching {
+                    requestRaw(
+                        "POST",
+                        "/v1/Windows/devices/register",
+                        buildJsonObject {
+                            put("deviceId", session.deviceId)
+                            put("osVersion", System.getProperty("os.name").orEmpty())
+                            put("arch", WindowsDpapiStore.currentArch)
+                            put("appVersion", APP_VERSION)
+                        },
+                    )
+                }
             }
         }
         session
@@ -520,6 +532,114 @@ class ProphecyWindowsApi {
                 websiteUrl = o.str("websiteUrl"),
             )
         }
+    }
+
+    suspend fun fetchWindowsDevices(): List<WindowsDeviceItem> {
+        ensureAttestedSession()
+        val res = requestRaw("GET", "/v1/Windows/devices")
+        val arr = res["devices"] as? JsonArray ?: return emptyList()
+        return arr.mapNotNull { el ->
+            val o = el as? JsonObject ?: return@mapNotNull null
+            WindowsDeviceItem(
+                sessionId = o.str("session_id").ifBlank { o.str("sessionId") },
+                deviceId = o.str("device_id").ifBlank { o.str("deviceId") },
+                attestationStatus = o.str("attestation_status"),
+                ip = o.str("ip"),
+                lastSeenMs = o.long("last_seen_ms") ?: 0L,
+                revokedAtMs = o.long("revoked_at_ms"),
+            )
+        }
+    }
+
+    suspend fun revokeWindowsDevice(sessionId: String) {
+        ensureAttestedSession()
+        requestRaw("DELETE", "/v1/Windows/devices/${URLEncoder.encode(sessionId, "UTF-8")}")
+    }
+
+    suspend fun fetchHistory(): List<WatchHistoryItem> {
+        ensureAttestedSession()
+        val res = requestRaw("GET", "/v1/history")
+        val arr = (res["history"] ?: res["items"]) as? JsonArray ?: return emptyList()
+        return arr.mapNotNull { el ->
+            val o = el as? JsonObject ?: return@mapNotNull null
+            WatchHistoryItem(
+                subjectId = o.str("subjectId").ifBlank { o.str("content_id") },
+                title = o.str("title"),
+                poster = o.str("poster"),
+                episode = o.int("episode") ?: 1,
+                season = o.int("season") ?: 1,
+                positionMs = o.long("positionMs") ?: 0L,
+                updatedAtMs = o.long("updated_at_ms") ?: 0L,
+            )
+        }
+    }
+
+    suspend fun upsertHistory(subjectId: String, title: String, poster: String, season: Int, episode: Int) {
+        ensureAttestedSession()
+        runCatching {
+            requestRaw(
+                "POST",
+                "/v1/history",
+                buildJsonObject {
+                    put("subjectId", subjectId)
+                    put("title", title)
+                    put("poster", poster)
+                    put("season", season)
+                    put("episode", episode)
+                },
+            )
+        }
+    }
+
+    suspend fun fetchWatchlist(): List<WatchlistItem> {
+        ensureAttestedSession()
+        val res = requestRaw("GET", "/v1/watchlist")
+        val arr = (res["watchlist"] ?: res["items"]) as? JsonArray ?: return emptyList()
+        return arr.mapNotNull { el ->
+            val o = el as? JsonObject ?: return@mapNotNull null
+            WatchlistItem(
+                subjectId = o.str("subjectId").ifBlank { o.str("content_id") },
+                title = o.str("title"),
+                poster = o.str("poster"),
+                year = o.str("year"),
+            )
+        }
+    }
+
+    suspend fun addToWatchlist(subjectId: String, title: String, poster: String, year: String) {
+        ensureAttestedSession()
+        requestRaw(
+            "POST",
+            "/v1/watchlist",
+            buildJsonObject {
+                put("subjectId", subjectId)
+                put("title", title)
+                put("poster", poster)
+                put("year", year)
+            },
+        )
+    }
+
+    suspend fun removeFromWatchlist(subjectId: String) {
+        ensureAttestedSession()
+        requestRaw("DELETE", "/v1/watchlist?subjectId=${URLEncoder.encode(subjectId, "UTF-8")}")
+    }
+
+    suspend fun requestAiSubtitle(title: String, streamUrl: String, language: String = "en"): String {
+        ensureAttestedSession()
+        val res = requestRaw(
+            "POST",
+            "/v1/subtitles/request",
+            buildJsonObject {
+                put("title", title)
+                put("mediaUrl", streamUrl)
+                put("language", language)
+            },
+        )
+        if (res.bool("ok") != true) {
+            throw IllegalStateException(res.str("error").ifBlank { "AI subtitle request failed" })
+        }
+        return res.str("jobId").ifBlank { res.str("status").ifBlank { "Requested" } }
     }
 
     private fun parseMediaCard(el: JsonElement): MediaCardItem? {

@@ -36,7 +36,10 @@ import com.prophecy.verse.windows.player.DesktopMediaController
 import com.prophecy.verse.windows.player.VlcjPlayerSurface
 import com.prophecy.verse.windows.security.WindowsDpapiStore
 import com.prophecy.verse.windows.update.WindowsUpdateManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 private val BgDark = Color(0xFF0F1015)
@@ -56,6 +59,7 @@ enum class WinNavTab(val label: String, val icon: ImageVector) {
     SPORTS("Sports", Icons.Default.EmojiEvents),
     ORIGINALS("Originals", Icons.Default.AutoAwesome),
     PARTNERS("Partners", Icons.Default.Groups),
+    LIBRARY("Library & History", Icons.Default.Bookmarks),
     DOWNLOADS("Downloads", Icons.Default.Download),
     ACCOUNT("Account & VIP", Icons.Default.Person),
     NOTICES("Notifications", Icons.Default.Notifications),
@@ -387,6 +391,9 @@ fun ProphecyWindowsApp(onExitApp: () -> Unit) {
                                     }
                                 })
                                 WinNavTab.PARTNERS -> PartnersTabView(api = api)
+                                WinNavTab.LIBRARY -> LibraryTabView(api = api, onOpenSubject = { sid, title ->
+                                    openSubject(MediaCardItem(subjectId = sid, title = title))
+                                })
                                 WinNavTab.DOWNLOADS -> DownloadsTabView(
                                     items = localDownloads,
                                     onPlayOffline = { d ->
@@ -634,11 +641,31 @@ private fun PlayerView(
     onSelectSource: (StreamSourceItem) -> Unit,
     onBack: () -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
     var audioTracks by remember(streamUrl) { mutableStateOf(controller.audioTracks()) }
     var subTracks by remember(streamUrl) { mutableStateOf(controller.subtitleTracks()) }
     var activeSubLabel by remember(streamUrl) { mutableStateOf("None") }
+    var subStatus by remember(streamUrl) { mutableStateOf<String?>(null) }
+    var posMs by remember(streamUrl) { mutableStateOf(0L) }
+    var durMs by remember(streamUrl) { mutableStateOf(0L) }
+    var volume by remember { mutableStateOf(100f) }
 
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LaunchedEffect(streamUrl) {
+        while (true) {
+            posMs = controller.positionMs()
+            durMs = controller.durationMs()
+            delay(1000L)
+        }
+    }
+
+    fun fmtMs(ms: Long): String {
+        val totalSec = (ms / 1000L).coerceAtLeast(0L)
+        val m = totalSec / 60L
+        val s = totalSec % 60L
+        return "%02d:%02d".format(m, s)
+    }
+
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White) }
@@ -653,18 +680,42 @@ private fun PlayerView(
         Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color.Black)) {
             VlcjPlayerSurface(mrl = streamUrl, controller = controller)
         }
+        if (durMs > 0L) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(fmtMs(posMs), color = Color.White, fontSize = 11.sp)
+                Slider(
+                    value = (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f),
+                    onValueChange = { frac ->
+                        val target = (frac * durMs).toLong()
+                        posMs = target
+                        controller.seekTo(target)
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                Text(fmtMs(durMs), color = Color(0xFF9CA3AF), fontSize = 11.sp)
+            }
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Button(onClick = { controller.togglePause() }) { Text("Play / Pause") }
+            OutlinedButton(onClick = { controller.stop(); onBack() }) { Text("Stop", fontSize = 11.sp) }
             OutlinedButton(onClick = {
                 audioTracks = controller.audioTracks()
                 subTracks = controller.subtitleTracks()
             }) { Text("Refresh Tracks", fontSize = 11.sp) }
-            Text("Audio: ${audioTracks.size} · Subtitle: $activeSubLabel (${subtitles.size} online)", color = Color(0xFF9CA3AF), fontSize = 12.sp)
+            Text("Vol", color = Color(0xFF9CA3AF), fontSize = 11.sp)
+            Slider(
+                value = volume,
+                onValueChange = { v -> volume = v; controller.setVolume(v.toInt()) },
+                valueRange = 0f..150f,
+                modifier = Modifier.width(120.dp),
+            )
+            Text("Audio: ${audioTracks.size} · Sub: $activeSubLabel (${subtitles.size} online)", color = Color(0xFF9CA3AF), fontSize = 12.sp)
         }
+        subStatus?.let { Text(it, color = AccentGreen, fontSize = 11.sp) }
         if (audioTracks.isNotEmpty() || subTracks.isNotEmpty() || subtitles.isNotEmpty()) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(audioTracks) { trk ->
@@ -689,11 +740,17 @@ private fun PlayerView(
                         selected = activeSubLabel == sub.label,
                         onClick = {
                             if (sub.url.isNotBlank()) {
-                                runCatching {
-                                    val subFile = File(WindowsDpapiStore.appDataDir(), "sub_active_${sub.id.hashCode()}.srt")
-                                    WindowsDownloadManager.downloadFile(sub.url, subFile)
-                                    controller.play(streamUrl, subFile)
-                                    activeSubLabel = sub.label
+                                scope.launch {
+                                    subStatus = "Loading subtitle ${sub.label}..."
+                                    runCatching {
+                                        val subFile = File(WindowsDpapiStore.appDataDir(), "sub_active_${sub.id.hashCode()}.srt")
+                                        withContext(Dispatchers.IO) { WindowsDownloadManager.downloadFile(sub.url, subFile) }
+                                        controller.play(streamUrl, subFile)
+                                        activeSubLabel = sub.label
+                                        subStatus = "Loaded subtitle: ${sub.label}"
+                                    }.onFailure {
+                                        subStatus = "Subtitle load failed: ${it.message}"
+                                    }
                                 }
                             }
                         },
@@ -933,12 +990,92 @@ private fun NoticesTabView(notices: List<WindowsNoticeItem>) {
 }
 
 @Composable
+private fun LibraryTabView(api: ProphecyWindowsApi, onOpenSubject: (String, String) -> Unit) {
+    var watchlist by remember { mutableStateOf<List<WatchlistItem>>(emptyList()) }
+    var history by remember { mutableStateOf<List<WatchHistoryItem>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        runCatching { watchlist = api.fetchWatchlist() }
+        runCatching { history = api.fetchHistory() }
+        loading = false
+    }
+
+    if (loading) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = AccentGreen) }
+        return
+    }
+
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item { Text("Watchlist / Favorites (${watchlist.size})", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold) }
+        if (watchlist.isEmpty()) item { Text("No saved titles in your watchlist yet.", color = Color(0xFF9CA3AF), fontSize = 12.sp) }
+        items(watchlist) { w ->
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(CardDark).padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("${w.title} ${w.year}", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { onOpenSubject(w.subjectId, w.title) }) { Text("Open") }
+                    OutlinedButton(onClick = {
+                        scope.launch {
+                            runCatching { api.removeFromWatchlist(w.subjectId); watchlist = api.fetchWatchlist() }
+                        }
+                    }) { Text("Remove") }
+                }
+            }
+        }
+        item {
+            Spacer(Modifier.height(8.dp))
+            Text("Watch History (${history.size})", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        }
+        if (history.isEmpty()) item { Text("No watch history recorded yet.", color = Color(0xFF9CA3AF), fontSize = 12.sp) }
+        items(history) { h ->
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(CardDark).padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column {
+                    Text(h.title.ifBlank { h.subjectId }, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Season ${h.season} · Episode ${h.episode}", color = AccentGreen, fontSize = 11.sp)
+                }
+                Button(onClick = { onOpenSubject(h.subjectId, h.title) }) { Text("Resume") }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SettingsTabView(api: ProphecyWindowsApi, onCheckUpdates: () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("ProphecyVerse Windows Settings", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        Text("Version: v${ProphecyWindowsApi.APP_VERSION} (${WindowsDpapiStore.currentArch})", color = Color(0xFFD1D5DB), fontSize = 13.sp)
-        Text("Secure Storage: ${if (WindowsDpapiStore.isWindows) "Windows DPAPI" else "Portable Local Store"}", color = AccentGreen, fontSize = 12.sp)
-        Text("App Data Directory: ${WindowsDpapiStore.appDataDir().absolutePath}", color = Color(0xFF9CA3AF), fontSize = 12.sp)
-        Button(onClick = onCheckUpdates) { Text("Check for Windows Updates") }
+    var devices by remember { mutableStateOf<List<WindowsDeviceItem>>(emptyList()) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) { runCatching { devices = api.fetchWindowsDevices() } }
+
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("ProphecyVerse Windows Settings", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text("Version: v${ProphecyWindowsApi.APP_VERSION} (${WindowsDpapiStore.currentArch})", color = Color(0xFFD1D5DB), fontSize = 13.sp)
+                Text("Secure Storage: ${if (WindowsDpapiStore.isWindows) "Windows DPAPI" else "Portable Local Store"}", color = AccentGreen, fontSize = 12.sp)
+                Text("App Data Directory: ${WindowsDpapiStore.appDataDir().absolutePath}", color = Color(0xFF9CA3AF), fontSize = 12.sp)
+                Button(onClick = onCheckUpdates) { Text("Check for Windows Updates") }
+            }
+        }
+        item {
+            Spacer(Modifier.height(8.dp))
+            Text("Linked Windows Devices (${devices.size})", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        }
+        items(devices) { d ->
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(CardDark).padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column {
+                    Text(d.deviceId.ifBlank { d.sessionId }, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("${d.attestationStatus} · IP: ${d.ip}", color = Color(0xFF9CA3AF), fontSize = 11.sp)
+                }
+                if (d.revokedAtMs == null) {
+                    OutlinedButton(onClick = {
+                        scope.launch {
+                            runCatching { api.revokeWindowsDevice(d.sessionId); devices = api.fetchWindowsDevices() }
+                        }
+                    }) { Text("Revoke") }
+                } else {
+                    Text("Revoked", color = Color(0xFFF87171), fontSize = 11.sp)
+                }
+            }
+        }
     }
 }

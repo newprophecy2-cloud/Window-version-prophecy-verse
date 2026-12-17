@@ -114,31 +114,51 @@ class WindowsDownloadManager(private val baseDir: File = WindowsDpapiStore.appDa
 
     companion object {
         fun downloadFile(urlStr: String, dest: File, onProgress: (Float) -> Unit = {}) {
-            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 15_000
-                readTimeout = 30_000
-                setRequestProperty("User-Agent", "ProphecyVerse-Windows/1.0.0")
-            }
-            conn.connect()
-            if (conn.responseCode !in 200..299) {
-                throw IllegalStateException("Download HTTP ${conn.responseCode}")
-            }
-            val total = conn.contentLengthLong
-            conn.inputStream.use { input ->
-                dest.outputStream().use { output ->
-                    val buf = ByteArray(16_384)
-                    var readTotal = 0L
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        output.write(buf, 0, n)
-                        readTotal += n
-                        if (total > 0) {
-                            onProgress((readTotal.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+            var lastErr: Throwable? = null
+            for (attempt in 1..3) {
+                try {
+                    val existingLen = if (dest.exists()) dest.length() else 0L
+                    val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 15_000
+                        readTimeout = 30_000
+                        instanceFollowRedirects = true
+                        setRequestProperty("User-Agent", "ProphecyVerse-Windows/1.0.0")
+                        if (existingLen > 0L) setRequestProperty("Range", "bytes=$existingLen-")
+                    }
+                    conn.connect()
+                    val code = conn.responseCode
+                    if (code == 416 && existingLen > 0L) {
+                        onProgress(1f)
+                        return
+                    }
+                    if (code !in 200..299) {
+                        throw IllegalStateException("Download HTTP $code")
+                    }
+                    val append = code == 206 && existingLen > 0L
+                    val contentLen = conn.contentLengthLong
+                    val total = if (append && contentLen > 0L) existingLen + contentLen else contentLen
+                    conn.inputStream.use { input ->
+                        java.io.FileOutputStream(dest, append).use { output ->
+                            val buf = ByteArray(16_384)
+                            var readTotal = if (append) existingLen else 0L
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                output.write(buf, 0, n)
+                                readTotal += n
+                                if (total > 0L) {
+                                    onProgress((readTotal.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                                }
+                            }
                         }
                     }
+                    return
+                } catch (t: Throwable) {
+                    lastErr = t
+                    if (attempt < 3) Thread.sleep(600L * attempt)
                 }
             }
+            throw IllegalStateException(lastErr?.message ?: "Download failed after retries", lastErr)
         }
     }
 }

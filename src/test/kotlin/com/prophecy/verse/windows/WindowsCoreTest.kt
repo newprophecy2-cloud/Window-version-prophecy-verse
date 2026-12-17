@@ -147,4 +147,18 @@ class WindowsCoreTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `history watchlist and windows device models deserialize cleanly`() {
+        val h = json.decodeFromString<WatchHistoryItem>("""{"subjectId":"sub_1","title":"One Piece","season":1,"episode":12}""")
+        assertEquals("sub_1", h.subjectId)
+        assertEquals(12, h.episode)
+
+        val w = json.decodeFromString<WatchlistItem>("""{"subjectId":"sub_2","title":"Inception","year":"2010"}""")
+        assertEquals("Inception", w.title)
+
+        val d = json.decodeFromString<WindowsDeviceItem>("""{"sessionId":"wses_1","deviceId":"win_pc_1","attestationStatus":"WIN_UNPINNED_BUILD"}""")
+        assertEquals("wses_1", d.sessionId)
+        assertNull(d.revokedAtMs)
+    }
 }

@@ -229,3 +229,32 @@ data class LocalDownloadItem(
     val sha256: String,
     val createdAtMs: Long,
 )
+
+@Serializable
+data class WatchHistoryItem(
+    val subjectId: String = "",
+    val title: String = "",
+    val poster: String = "",
+    val episode: Int = 1,
+    val season: Int = 1,
+    val positionMs: Long = 0L,
+    val updatedAtMs: Long = 0L,
+)
+
+@Serializable
+data class WatchlistItem(
+    val subjectId: String = "",
+    val title: String = "",
+    val poster: String = "",
+    val year: String = "",
+)
+
+@Serializable
+data class WindowsDeviceItem(
+    val sessionId: String = "",
+    val deviceId: String = "",
+    val attestationStatus: String = "",
+    val ip: String = "",
+    val lastSeenMs: Long = 0L,
+    val revokedAtMs: Long? = null,
+)

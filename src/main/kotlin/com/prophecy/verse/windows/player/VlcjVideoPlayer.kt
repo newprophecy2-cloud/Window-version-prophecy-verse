@@ -59,6 +59,19 @@ class DesktopMediaController {
         component?.mediaPlayer()?.controls()?.stop()
     }
 
+    fun seekTo(ms: Long) {
+        runCatching { component?.mediaPlayer()?.controls()?.setTime(ms.coerceAtLeast(0L)) }
+    }
+
+    fun positionMs(): Long =
+        runCatching { component?.mediaPlayer()?.status()?.time() ?: 0L }.getOrDefault(0L)
+
+    fun durationMs(): Long =
+        runCatching { component?.mediaPlayer()?.status()?.length() ?: 0L }.getOrDefault(0L)
+
+    fun isPlaying(): Boolean =
+        runCatching { component?.mediaPlayer()?.status()?.isPlaying ?: false }.getOrDefault(false)
+
     fun setVolume(vol: Int) {
         component?.mediaPlayer()?.audio()?.setVolume(vol.coerceIn(0, 150))
     }
