@@ -74,16 +74,19 @@ class ProphecyWindowsApi {
                 val resp = when (method) {
                     "POST" -> client.post(url) {
                         if (tok.isNotBlank()) header("Authorization", "Bearer $tok")
+                        if (session.sessionId.isNotBlank()) header("X-PV-Session", session.sessionId)
                         header("X-PV-Platform", "WINDOWS")
                         contentType(ContentType.Application.Json)
                         setBody(body?.toString() ?: "{}")
                     }
                     "DELETE" -> client.delete(url) {
                         if (tok.isNotBlank()) header("Authorization", "Bearer $tok")
+                        if (session.sessionId.isNotBlank()) header("X-PV-Session", session.sessionId)
                         header("X-PV-Platform", "WINDOWS")
                     }
                     else -> client.get(url) {
                         if (tok.isNotBlank()) header("Authorization", "Bearer $tok")
+                        if (session.sessionId.isNotBlank()) header("X-PV-Session", session.sessionId)
                         header("X-PV-Platform", "WINDOWS")
                     }
                 }

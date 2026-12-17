@@ -634,11 +634,15 @@ private fun PlayerView(
     onSelectSource: (StreamSourceItem) -> Unit,
     onBack: () -> Unit,
 ) {
+    var audioTracks by remember(streamUrl) { mutableStateOf(controller.audioTracks()) }
+    var subTracks by remember(streamUrl) { mutableStateOf(controller.subtitleTracks()) }
+    var activeSubLabel by remember(streamUrl) { mutableStateOf("None") }
+
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White) }
-                Text(title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text(title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 sources.forEach { src ->
@@ -649,9 +653,54 @@ private fun PlayerView(
         Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color.Black)) {
             VlcjPlayerSurface(mrl = streamUrl, controller = controller)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Button(onClick = { controller.togglePause() }) { Text("Play / Pause") }
-            Text("Subtitles found: ${subtitles.size}", color = Color(0xFF9CA3AF), fontSize = 12.sp)
+            OutlinedButton(onClick = {
+                audioTracks = controller.audioTracks()
+                subTracks = controller.subtitleTracks()
+            }) { Text("Refresh Tracks", fontSize = 11.sp) }
+            Text("Audio: ${audioTracks.size} · Subtitle: $activeSubLabel (${subtitles.size} online)", color = Color(0xFF9CA3AF), fontSize = 12.sp)
+        }
+        if (audioTracks.isNotEmpty() || subTracks.isNotEmpty() || subtitles.isNotEmpty()) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(audioTracks) { trk ->
+                    FilterChip(
+                        selected = false,
+                        onClick = { controller.setAudioTrack(trk.id()) },
+                        label = { Text("Audio: ${trk.description()}", fontSize = 11.sp) },
+                    )
+                }
+                items(subTracks) { sub ->
+                    FilterChip(
+                        selected = false,
+                        onClick = {
+                            controller.setSubtitleTrack(sub.id())
+                            activeSubLabel = sub.description()
+                        },
+                        label = { Text("Sub: ${sub.description()}", fontSize = 11.sp) },
+                    )
+                }
+                items(subtitles.take(8)) { sub ->
+                    FilterChip(
+                        selected = activeSubLabel == sub.label,
+                        onClick = {
+                            if (sub.url.isNotBlank()) {
+                                runCatching {
+                                    val subFile = File(WindowsDpapiStore.appDataDir(), "sub_active_${sub.id.hashCode()}.srt")
+                                    WindowsDownloadManager.downloadFile(sub.url, subFile)
+                                    controller.play(streamUrl, subFile)
+                                    activeSubLabel = sub.label
+                                }
+                            }
+                        },
+                        label = { Text("${sub.language.uppercase()}: ${sub.label}", fontSize = 11.sp) },
+                    )
+                }
+            }
         }
     }
 }
