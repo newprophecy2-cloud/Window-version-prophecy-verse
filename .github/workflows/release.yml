@@ -1,0 +1,147 @@
+name: Windows x64 Release & Packaging
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: 'Version label for manual release artifact (e.g. 1.0.0)'
+        required: false
+        default: '1.0.0'
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: prophecyverse-windows-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-publish:
+    name: Package Windows x64 MSI & EXE
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Run full test suite (gate before packaging)
+        run: ./gradlew test --no-daemon --stacktrace
+
+      - name: Build Windows x64 MSI and EXE installers
+        run: ./gradlew packageMsi packageExe --no-daemon --stacktrace
+
+      - name: Verify installers, compute SHA-256 & generate release-metadata.json
+        id: pkg
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = "${{ github.ref_name }}"
+          if ($ver -like "v*") { $ver = $ver.Substring(1) }
+          elseif ("${{ inputs.release_version }}" -ne "") { $ver = "${{ inputs.release_version }}" }
+          else { $ver = "1.0.0" }
+
+          $msi = Get-ChildItem -Path "build/compose/binaries/main/msi" -Filter "*.msi" | Select-Object -First 1
+          $exe = Get-ChildItem -Path "build/compose/binaries/main/exe" -Filter "*.exe" | Select-Object -First 1
+          if (-not $msi) { throw "MSI installer was not generated!" }
+          if (-not $exe) { throw "EXE installer was not generated!" }
+
+          $outDir = "build/release-assets"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          $msiName = "ProphecyVerse-$ver-windows-x64.msi"
+          $exeName = "ProphecyVerse-$ver-windows-x64.exe"
+          $msiOut = Join-Path $outDir $msiName
+          $exeOut = Join-Path $outDir $exeName
+          Copy-Item $msi.FullName $msiOut -Force
+          Copy-Item $exe.FullName $exeOut -Force
+
+          $msiHash = (Get-FileHash $msiOut -Algorithm SHA256).Hash.ToLower()
+          $exeHash = (Get-FileHash $exeOut -Algorithm SHA256).Hash.ToLower()
+          $msiBytes = (Get-Item $msiOut).Length
+          $exeBytes = (Get-Item $exeOut).Length
+          $msiSizeMb = "{0:N2} MB" -f ($msiBytes / 1MB)
+          $exeSizeMb = "{0:N2} MB" -f ($exeBytes / 1MB)
+          $releaseDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd")
+
+          @(
+            "$msiHash  $msiName ($msiSizeMb, $msiBytes bytes)"
+            "$exeHash  $exeName ($exeSizeMb, $exeBytes bytes)"
+          ) | Set-Content (Join-Path $outDir "SHA256SUMS.txt") -Encoding UTF8
+
+          $tagBase = "https://github.com/${{ github.repository }}/releases/download/v$ver"
+          $meta = @{
+            appName = "ProphecyVerse"
+            appId = "com.prophecy.verse.windows"
+            version = $ver
+            releaseDate = $releaseDate
+            arch = "x64"
+            mandatoryUpdate = $false
+            signed = $false
+            signingNote = "Unsigned build; verify SHA-256 checksum before installation."
+            msiUrl = "$tagBase/$msiName"
+            msiSha256 = $msiHash
+            msiFileSize = $msiSizeMb
+            exeUrl = "$tagBase/$exeName"
+            exeSha256 = $exeHash
+            exeFileSize = $exeSizeMb
+          } | ConvertTo-Json -Depth 4
+          $meta | Set-Content (Join-Path $outDir "release-metadata.json") -Encoding UTF8
+
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "msi_name=$msiName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "exe_name=$exeName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "msi_sha256=$msiHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "exe_sha256=$exeHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "msi_size=$msiSizeMb" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "exe_size=$exeSizeMb" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Upload installers, metadata & logs as workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ProphecyVerse-Windows-v${{ steps.pkg.outputs.version }}-x64
+          path: |
+            build/release-assets/*
+            build/test-results/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish immutable GitHub Release (version tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $existing = gh release view $tag --repo "${{ github.repository }}" 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            throw "Release $tag already exists. Refusing to overwrite an immutable release."
+          }
+          $notes = @"
+          ## ProphecyVerse Windows Desktop v${{ steps.pkg.outputs.version }} (Windows 10/11 x64)
+
+          - **Architecture:** Windows x64 (`x86_64`)
+          - **MSI Installer:** `${{ steps.pkg.outputs.msi_name }}` (${{ steps.pkg.outputs.msi_size }})
+            - SHA-256: `${{ steps.pkg.outputs.msi_sha256 }}`
+          - **EXE Installer:** `${{ steps.pkg.outputs.exe_name }}` (${{ steps.pkg.outputs.exe_size }})
+            - SHA-256: `${{ steps.pkg.outputs.exe_sha256 }}`
+          - **Signing Status:** Unsigned build (code signing deferred; verify SHA-256 checksums above).
+          "@
+          gh release create $tag `
+            build/release-assets/*.msi `
+            build/release-assets/*.exe `
+            build/release-assets/SHA256SUMS.txt `
+            build/release-assets/release-metadata.json `
+            --repo "${{ github.repository }}" `
+            --title "ProphecyVerse Windows v${{ steps.pkg.outputs.version }}" `
+            --notes $notes
